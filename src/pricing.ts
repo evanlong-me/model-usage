@@ -59,7 +59,94 @@ export async function fetchModelPricing(useCache = true): Promise<PricingMap> {
   }
 }
 
-/** Get pricing for a specific model with fuzzy matching. */
+const PROVIDER_PREFIXES = [
+  'anthropic/',
+  'openai/',
+  'gemini/',
+  'google/',
+  'vertex_ai/',
+  'xai/',
+  'x-ai/',
+  'deepseek/',
+  'claude-3-5-',
+  'claude-3-',
+  'claude-',
+];
+
+const SUFFIX_RE = /-(?:thinking|extra-low|xhigh|high|medium|low)$/;
+
+function buildModelCandidates(rawModel: string): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string | null | undefined): void => {
+    if (!value) return;
+    if (!seen.has(value)) {
+      seen.add(value);
+      candidates.push(value);
+    }
+  };
+
+  const trimmed = rawModel.trim();
+  if (!trimmed) return candidates;
+
+  const baseQueue: string[] = [];
+  const enqueueBase = (value: string): void => {
+    if (!value) return;
+    if (!baseQueue.includes(value)) baseQueue.push(value);
+  };
+
+  enqueueBase(trimmed);
+  enqueueBase(trimmed.toLowerCase());
+
+  // Strip provider prefixes (first `/` and last `/`)
+  for (const s of [trimmed, trimmed.toLowerCase()]) {
+    const firstSlash = s.indexOf('/');
+    if (firstSlash !== -1) enqueueBase(s.slice(firstSlash + 1));
+    const lastSlash = s.lastIndexOf('/');
+    if (lastSlash !== -1 && lastSlash !== firstSlash) enqueueBase(s.slice(lastSlash + 1));
+  }
+
+  // Expand known 2026 suffix / alias variants
+  for (let i = 0; i < baseQueue.length; i++) {
+    const cur = baseQueue[i];
+    const lower = cur.toLowerCase();
+
+    if (lower === 'grok-build') {
+      enqueueBase('grok-build-0.1');
+    }
+    if (lower.endsWith('-build-fast') && lower.startsWith('grok-')) {
+      enqueueBase(lower.slice(0, -'-build-fast'.length) + '-fast');
+    }
+    if (lower.endsWith('-build')) {
+      enqueueBase(lower.slice(0, -'-build'.length));
+    }
+    if (
+      lower === 'gemini-4-hydrogen-tiered-high' ||
+      lower === 'gemini-4-hydrogen-tiered-xhigh'
+    ) {
+      enqueueBase('gemini-4-hydrogen');
+    }
+    if (SUFFIX_RE.test(lower)) {
+      enqueueBase(lower.replace(SUFFIX_RE, ''));
+    }
+    if (lower.endsWith('-preview')) {
+      enqueueBase(lower.slice(0, -'-preview'.length));
+    } else if (/^gemini-\d+(?:\.\d+)?-pro$/.test(lower)) {
+      enqueueBase(`${lower}-preview`);
+    }
+  }
+
+  for (const base of baseQueue) {
+    add(base);
+    for (const prefix of PROVIDER_PREFIXES) {
+      add(`${prefix}${base}`);
+    }
+  }
+
+  return candidates;
+}
+
+/** Get pricing for a specific model with normalization and safe fuzzy matching. */
 export function getModelPricing(
   modelName: string | null,
   pricingData: PricingMap | null,
@@ -69,25 +156,57 @@ export function getModelPricing(
   const exactMatch = pricingData.get(modelName);
   if (exactMatch) return exactMatch;
 
-  const variations = [
-    modelName,
-    `anthropic/${modelName}`,
-    `claude-3-5-${modelName}`,
-    `claude-3-${modelName}`,
-    `claude-${modelName}`,
-  ];
-
-  for (const variant of variations) {
-    const match = pricingData.get(variant);
+  const candidates = buildModelCandidates(modelName);
+  for (const candidate of candidates) {
+    const match = pricingData.get(candidate);
     if (match) return match;
   }
 
-  const lowerModelName = modelName.toLowerCase();
-  for (const [key, value] of pricingData) {
-    const lowerKey = key.toLowerCase();
-    if (lowerKey.includes(lowerModelName) || lowerModelName.includes(lowerKey)) {
-      return value;
+  const lowerCandidates = Array.from(
+    new Set(
+      candidates
+        .filter((c) => !PROVIDER_PREFIXES.some((p) => c.startsWith(p)))
+        .map((c) => c.toLowerCase()),
+    ),
+  );
+
+  // Pass 1: exact case-insensitive match or provider-prefixed suffix match
+  for (const candidate of lowerCandidates) {
+    for (const [key, value] of pricingData) {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === candidate || lowerKey.endsWith(`/${candidate}`)) {
+        return value;
+      }
     }
+  }
+
+  // Pass 2: key contains candidate (prefer shortest matching key)
+  let bestInclude: { len: number; value: ModelPricing } | null = null;
+  for (const candidate of lowerCandidates) {
+    if (candidate.length < 4) continue;
+    for (const [key, value] of pricingData) {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey.includes(candidate)) {
+        if (!bestInclude || lowerKey.length < bestInclude.len) {
+          bestInclude = { len: lowerKey.length, value };
+        }
+      }
+    }
+    if (bestInclude) return bestInclude.value;
+  }
+
+  // Pass 3: candidate contains key only when key is reasonably specific (len >= 6), prefer longest
+  let bestReverse: { len: number; value: ModelPricing } | null = null;
+  for (const candidate of lowerCandidates) {
+    for (const [key, value] of pricingData) {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey.length >= 6 && candidate.includes(lowerKey)) {
+        if (!bestReverse || lowerKey.length > bestReverse.len) {
+          bestReverse = { len: lowerKey.length, value };
+        }
+      }
+    }
+    if (bestReverse) return bestReverse.value;
   }
 
   return null;

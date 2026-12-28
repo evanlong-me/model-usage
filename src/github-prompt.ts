@@ -1,18 +1,23 @@
 import chalk from 'chalk';
 import fs from 'fs-extra';
 import path from 'path';
+import { getHomeDir } from './util';
 
 const DEFAULT_REPO_URL = 'https://github.com/evanlong-me/model-usage';
-const CONFIG_PATH = path.join(process.env.HOME!, '.model-usage-config.json');
+
+function getConfigPath(): string {
+  return path.join(getHomeDir(), '.model-usage-config.json');
+}
 
 interface UserConfig {
   showGitHubPrompt: boolean;
 }
 
 async function loadConfig(): Promise<UserConfig> {
+  const configPath = getConfigPath();
   try {
-    if (await fs.pathExists(CONFIG_PATH)) {
-      return (await fs.readJson(CONFIG_PATH)) as UserConfig;
+    if (await fs.pathExists(configPath)) {
+      return (await fs.readJson(configPath)) as UserConfig;
     }
   } catch {
     /* ignore */
@@ -22,7 +27,7 @@ async function loadConfig(): Promise<UserConfig> {
 
 async function saveConfig(config: UserConfig): Promise<void> {
   try {
-    await fs.writeJson(CONFIG_PATH, config, { spaces: 2 });
+    await fs.writeJson(getConfigPath(), config, { spaces: 2 });
   } catch {
     /* ignore */
   }

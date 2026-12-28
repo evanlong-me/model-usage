@@ -39,7 +39,7 @@ body:
         - pi
         - Claude Code
         - Codex CLI
-        - Gemini CLI
+        - Antigravity CLI
         - OpenCode
         - Grok CLI
 

@@ -1,10 +1,10 @@
 # Model Usage
 
-Zero-config CLI for analyzing AI model usage & costs across all local TUI tools — pi, Claude Code, Codex, Gemini CLI, OpenCode, Grok CLI, and more.
+Zero-config CLI for analyzing AI model usage & costs across all local TUI tools — pi, Claude Code, Codex, Antigravity CLI, OpenCode, Grok CLI, and more.
 
 ## ✨ Features
 
-- 🪄 **Zero Configuration** - Auto-detects data from pi, Claude Code, Codex, Gemini CLI, OpenCode, Grok CLI
+- 🪄 **Zero Configuration** - Auto-detects data from pi, Claude Code, Codex, Antigravity CLI, OpenCode, Grok CLI
 - 🔒 **100% Local & Secure** - No API keys required, reads local data only
 - ⚡ **Quick Analysis** - View all usage with a single `mu` command
 - 💰 **Cost Tracking** - Accurate cost calculation (pre-computed or LiteLLM pricing)
@@ -42,12 +42,12 @@ npx model-usage
 
 | Tool | Data Source | Known Models |
 |------|------------|-------------|
-| **pi** | `~/.pi/agent/sessions/` | deepseek-v4-pro, etc. |
-| **Claude Code** | `~/.claude/projects/` | claude-sonnet-5, etc. |
-| **Codex CLI** | `~/.codex/sessions/`, `~/.codex/history.jsonl` | gpt-5, etc. |
-| **Gemini CLI** | `~/.gemini/tmp/<hash>/chats/` | gemini-3-pro-preview, etc. |
-| **OpenCode** | `~/.local/share/opencode/opencode.db` | deepseek-v4-pro, etc. |
-| **Grok CLI** | `~/.grok/grok.db` | grok-4.5, etc. |
+| **pi** | `~/.pi/agent/sessions/` (`$PI_CODING_AGENT_DIR`) | deepseek-v4-pro, etc. |
+| **Claude Code** | `~/.claude/projects/` (`$CLAUDE_CONFIG_DIR`) | claude-sonnet-5, etc. |
+| **Codex CLI** | `~/.codex/sessions/`, `~/.codex/archived_sessions/`, `~/.codex/history.jsonl` (`$CODEX_HOME`) | gpt-5, gpt-5.3-codex, etc. |
+| **Antigravity CLI** | `~/.gemini/antigravity-cli/conversations/` (`$ANTIGRAVITY_DATA_DIR`) | gemini-3.8-flash-high, gemini-3.1-pro, etc. |
+| **OpenCode** | `~/.local/share/opencode/opencode*.db` (`$OPENCODE_DATA_DIR`) + legacy `storage/` | deepseek-v4-pro, etc. |
+| **Grok CLI** | `~/.grok/agent-host/sessions/`, `~/.grok/sessions/`, `~/.grok/grok.db` (`$GROK_HOME`) | grok-4.5-build, grok-4.7-build, etc. |
 
 All six are detected automatically — no config files needed.
 
@@ -181,7 +181,7 @@ export async function getProjects(): Promise<ProjectsResult> {
 }
 ```
 
-No other files need changes — auto-discovery picks it up. See `src/sources/common.ts` for shared utilities.
+No other files need changes — auto-discovery picks it up. For larger multi-store adapters, use `src/sources/mytool/index.ts` with submodules alongside it. See `src/sources/common.ts` for shared utilities.
 
 ## 📄 License
 

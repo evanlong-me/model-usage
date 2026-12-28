@@ -1,6 +1,6 @@
 # Model Usage
 
-Zero-config CLI for analyzing AI model usage & costs across all local TUI tools — pi, Claude Code, Codex, Gemini CLI, OpenCode, and more.
+Zero-config CLI for analyzing AI model usage & costs across all local TUI tools — pi, Claude Code, Codex, Antigravity CLI, OpenCode, Grok CLI, and more.
 
 ## Project Structure
 
@@ -20,17 +20,23 @@ Zero-config CLI for analyzing AI model usage & costs across all local TUI tools 
 │   ├── util.ts               # Shared utilities (path, fetch)
 │   ├── types.ts              # TypeScript type definitions
 │   ├── cli-table3.d.ts       # Type declarations for cli-table3
-│   └── sources/              # Auto-discovered source adapters
-│       ├── index.ts          # Auto-discovery (no manual imports needed)
+│   └── sources/              # Auto-discovered source adapters (file or directory)
+│       ├── index.ts          # Auto-discovery (single-file & folder/index.ts)
 │       ├── common.ts         # Shared utilities for all sources
 │       ├── pi.ts             # pi sessions
 │       ├── claude.ts         # Claude Code sessions
-│       ├── codex.ts          # Codex CLI sessions
-│       ├── gemini.ts         # Gemini CLI sessions
-│       ├── opencode.ts       # OpenCode sessions (SQLite)
-│       └── grok.ts           # Grok CLI sessions (SQLite)
-├── dist/                     # Compiled output (gitignored)
+│       ├── codex/            # Codex CLI sessions (index, parser, tokens)
+│       ├── antigravity/      # Antigravity CLI / App / IDE / ACP (index, parser, proto, models, usage)
+│       ├── opencode/         # OpenCode sessions (index, payload, sqlite-store, legacy-store)
+│       └── grok/             # Grok Build / Grok CLI sessions (index, tokens, build-store, sqlite-store)
+├── test/                     # TypeScript Node test runner suite (compiled to dist-test/)
+│   ├── helpers/              # Shared env, fs, and protobuf fixture helpers
+│   ├── sources/              # Per-source and auto-discovery tests
+│   └── pricing.test.ts       # Model pricing matching tests
+├── dist/                     # Compiled output (gitignored, published to npm)
+├── dist-test/                # Compiled test output (gitignored, never published)
 ├── tsconfig.json
+├── tsconfig.test.json
 └── package.json
 ```
 
@@ -77,16 +83,16 @@ mu -m haiku -p myproject --by-date  # Per-day, haiku only, specific project
 
 | Tool | Data Source | Format |
 |------|------------|--------|
-| pi | `~/.pi/agent/sessions/` | JSONL |
-| Claude Code | `~/.claude/projects/` | JSONL |
-| Codex CLI | `~/.codex/sessions/`, `~/.codex/history.jsonl` | JSONL |
-| Gemini CLI | `~/.gemini/tmp/<hash>/chats/` | JSON / JSONL |
-| OpenCode | `~/.local/share/opencode/opencode.db` | SQLite |
-| Grok CLI | `~/.grok/grok.db` | SQLite |
+| pi | `~/.pi/agent/sessions/` (`$PI_CODING_AGENT_DIR`, `$PI_CODING_AGENT_SESSION_DIR`) | JSONL |
+| Claude Code | `~/.claude/projects/` (`$CLAUDE_CONFIG_DIR`, `$CLAUDE_CONFIG_DIRS`) | JSONL |
+| Codex CLI | `~/.codex/sessions/`, `~/.codex/archived_sessions/`, `~/.codex/history.jsonl` (`$CODEX_HOME`) | JSONL / ZST |
+| Antigravity CLI | `~/.gemini/antigravity-cli/conversations/` (+ App/IDE/ACP, `$ANTIGRAVITY_DATA_DIR`) | SQLite + Protobuf |
+| OpenCode | `~/.local/share/opencode/opencode*.db` (`$OPENCODE_DATA_DIR`) + legacy `storage/` | SQLite (v1/v2) / JSON |
+| Grok CLI | `~/.grok/agent-host/sessions/`, `~/.grok/sessions/`, `~/.grok/grok.db` (`$GROK_HOME`) | JSON / JSONL / SQLite |
 
 ## Adding a New Source
 
-Create `src/sources/newtool.ts` with named exports:
+Create either a single file (`src/sources/newtool.ts`) or a directory entry (`src/sources/newtool/index.ts` with submodules alongside it) with named exports:
 
 ```ts
 export const name = 'newtool';
@@ -104,22 +110,27 @@ export async function getProjects(): Promise<ProjectsResult> {
 }
 ```
 
-Use shared utilities from `./common.ts`:
+Use shared utilities from `./common.ts` (or `../common.ts` from a directory adapter):
 
 ```ts
 import {
-  createTotals, finalizeTotals, createMessage, accumulateTotals,
-  readJsonlDir, readJsonlTree, findProjectName, countMessagesInDir,
+  createMessage, buildUsageResult, buildProjectsResult,
+  openReadOnlySqlite, sqliteTableExists, getSqliteTableColumns,
+  collectFiles, listFilesSync, dedupePaths, safeNumber, safeCost,
+  hasAnyTokens, isDirectory,
 } from './common';
 ```
 
-No other files need changes — auto-discovery picks it up automatically.
+Keep every source and test file `<= 500` lines. No other files need changes — auto-discovery picks it up automatically.
 
 ## Development
 
 ```bash
 npm install            # Install dependencies
-npm run build          # Compile TypeScript → dist/
+npm run build          # Clean dist/ and compile TypeScript → dist/
+npm run typecheck      # Build + strict unused-symbol checks on src/ and test/
+npm test               # Build + compile test/ → dist-test/ + run node:test suite
+npm run clean          # Remove dist/ and dist-test/
 node dist/cli.js       # Run locally
 
 # Or compile + run in one step:
@@ -167,13 +178,14 @@ GitHub Release is created automatically.
 
 ## Pricing
 
-Model pricing is fetched dynamically from LiteLLM's pricing data. Sources with pre-computed costs (pi, OpenCode, Grok) use those directly; others (Claude Code, Codex, Gemini CLI) calculate via LiteLLM.
+Model pricing is fetched dynamically from LiteLLM's pricing data. Sources with pre-computed costs (pi, OpenCode, Grok) use those directly; others (Claude Code, Codex, Antigravity CLI) calculate via LiteLLM.
 
 ## Project Memory
 
-- The codebase is fully migrated to TypeScript 7 with `erasableSyntaxOnly` enabled (no enums, namespaces, or parameter properties). SQLite connections (grok/opencode) are managed with the TS `using` keyword.
-- When adding a new source adapter, keep the feature descriptions and supported-tools lists in README.md, AGENTS.md, and `src/usage.ts` in sync.
-- In `src/sources/common.ts`, `processJsonlFile` must pass the shared `ctx` object by reference — spreading it into a copy silently drops mutations made by `processLine` (e.g. `ctx.projectName`), which once caused all pi/claude messages to show project `unknown`.
+- The codebase is fully migrated to TypeScript 7 with `erasableSyntaxOnly` enabled (no enums, namespaces, or parameter properties). SQLite connections (antigravity/opencode/grok) are managed with the TS `using` keyword.
+- When adding a new source adapter, keep the feature descriptions and supported-tools lists in README.md, AGENTS.md, `src/usage.ts`, CONTRIBUTING.md, and `.github/ISSUE_TEMPLATE/bug_report.yml` in sync.
 - package.json deliberately has no `main` field (CLI-only tool), and `files` is limited to `["dist"]` so devDependencies don't get packed into the npm tarball.
 - Do not add `@types/chalk` — chalk 4 ships its own types.
 - CI pins npm to 11 because npm 12 is engine-incompatible with Node 22.17.0; don't "fix" this by upgrading npm.
+- All tests are TypeScript under `test/` and compiled separately via `tsconfig.test.json` into gitignored `dist-test/` so they type-check strictly and run on all Node >= 22 versions without polluting `dist/`.
+- Keep every file under `src/` and `test/` at or below 500 lines; split large source adapters into `src/sources/<tool>/index.ts` plus cohesive submodules.

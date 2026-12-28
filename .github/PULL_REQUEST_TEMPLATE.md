@@ -15,7 +15,7 @@ Delete this comment and fill in the sections below.
 
 <!-- How you tested it. At minimum: -->
 
-- [ ] `npm run build` passes
+- [ ] `npm run build` and `npm test` pass
 - [ ] Verified the change by running `node dist/cli.js` with the affected flags
 - [ ] Docs updated if behavior changed (README.md, AGENTS.md, and the help text in `src/cli.ts` stay in sync)
 

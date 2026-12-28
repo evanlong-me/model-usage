@@ -1,137 +1,295 @@
 /**
  * Claude Code source adapter.
  *
- * Data: ~/.claude/projects/<encoded-path>/<session-id>.jsonl
- *       ~/.claude/projects/<encoded-path>/sessions/<session-id>.jsonl (newer)
+ * Data:
+ *   $CLAUDE_CONFIG_DIRS / $CLAUDE_CONFIG_DIR (each containing projects/ or itself projects/)
+ *   $XDG_CONFIG_HOME/claude/projects/<encoded-path>/**\/*.jsonl
+ *   ~/.claude/projects/<encoded-path>/**\/*.jsonl
  *
- * Assistant messages have cwd on every event and usage with standard fields:
- *   input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens
+ * Covers flat *.jsonl, sessions/*.jsonl, and nested subagents/ trees.
+ * Deduplicates streamed content-block chunks by message.id (+ requestId),
+ * handles cache_creation 5m/1h splits safely, and extracts advisor_message iterations.
  */
 import path from 'path';
 import fs from 'fs-extra';
-import { cwdToProjectName } from '../util';
+import { cwdToProjectName, expandHomePath, getHomeDir } from '../util';
 import {
-  createTotals,
-  finalizeTotals,
+  buildProjectsResult,
+  buildUsageResult,
+  collectFiles,
   createMessage,
-  accumulateTotals,
-  readJsonlDir,
-  findProjectName,
-  countMessagesInDir,
+  dedupePaths,
+  hasAnyTokens,
+  isDirectory,
+  safeCost,
+  safeNumber,
 } from './common';
-import type { Source, Message, UsageResult, ProjectsResult, Totals } from '../types';
-
-const PROJECTS_DIR = path.join(process.env.HOME!, '.claude', 'projects');
+import type { Source, Message, UsageResult, ProjectsResult } from '../types';
 
 export const name = 'claude';
+const SKIP_DIRS = new Set(['node_modules', '.git']);
 
-export function isAvailable(): boolean {
-  return fs.pathExistsSync(PROJECTS_DIR);
+// ─── Discovery ───────────────────────────────────────────────────
+
+function toProjectsDir(rawDir: string): string {
+  const expanded = expandHomePath(rawDir);
+  if (path.basename(expanded) === 'projects') return expanded;
+  return path.join(expanded, 'projects');
 }
 
-interface ClaudeContext {
-  projectName: string | null;
-  totals: Totals;
-}
+function getProjectsDirs(): string[] {
+  const candidates: string[] = [];
 
-export async function readSessions(): Promise<UsageResult> {
-  const allMessages: Message[] = [];
-  const totals = createTotals();
+  const multi = process.env.CLAUDE_CONFIG_DIRS;
+  const single = process.env.CLAUDE_CONFIG_DIR;
 
-  if (!(await fs.pathExists(PROJECTS_DIR))) {
-    return { messages: allMessages, totals: finalizeTotals(totals) };
+  if (multi && multi.trim()) {
+    for (const part of multi.split(path.delimiter)) {
+      if (part.trim()) candidates.push(toProjectsDir(part));
+    }
+  } else if (single && single.trim()) {
+    for (const part of single.split(',')) {
+      if (part.trim()) candidates.push(toProjectsDir(part));
+    }
+  } else {
+    const home = getHomeDir();
+    const xdgConfig = process.env.XDG_CONFIG_HOME
+      ? expandHomePath(process.env.XDG_CONFIG_HOME)
+      : path.join(home, '.config');
+    candidates.push(path.join(xdgConfig, 'claude', 'projects'));
+    candidates.push(path.join(home, '.claude', 'projects'));
   }
 
-  const projectDirs = await fs.readdir(PROJECTS_DIR);
+  return dedupePaths(candidates).filter(isDirectory);
+}
 
-  for (const dir of projectDirs) {
-    const dirPath = path.join(PROJECTS_DIR, dir);
+export function isAvailable(): boolean {
+  return getProjectsDirs().length > 0;
+}
+
+// ─── Usage extraction & deduplication ────────────────────────────
+
+interface ClaudeCacheCreation {
+  ephemeral_5m_input_tokens?: number;
+  ephemeral_1h_input_tokens?: number;
+}
+
+interface ClaudeUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_creation_input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+  cache_creation?: ClaudeCacheCreation | null;
+  iterations?: unknown[];
+}
+
+function getCacheWriteTokens(usage: ClaudeUsage): number {
+  if (usage.cache_creation_input_tokens !== null && usage.cache_creation_input_tokens !== undefined) {
+    return safeNumber(usage.cache_creation_input_tokens);
+  }
+  const split = usage.cache_creation;
+  if (split && typeof split === 'object') {
+    return (
+      safeNumber(split.ephemeral_5m_input_tokens) +
+      safeNumber(split.ephemeral_1h_input_tokens)
+    );
+  }
+  return 0;
+}
+
+function tokenSum(msg: Message): number {
+  return msg.inputTokens + msg.outputTokens + msg.cacheWriteTokens + msg.cacheReadTokens;
+}
+
+function shouldReplace(existing: Message, candidate: Message): boolean {
+  const existingSum = tokenSum(existing);
+  const candidateSum = tokenSum(candidate);
+  if (candidateSum > existingSum) return true;
+  if (candidateSum === existingSum && candidate.outputTokens >= existing.outputTokens) return true;
+  return false;
+}
+
+interface PendingMessage {
+  key: string | null;
+  message: Message;
+  hasExplicitProject: boolean;
+}
+
+function upsertKeyed(dedupMap: Map<string, Message>, key: string, message: Message): void {
+  const existing = dedupMap.get(key);
+  if (!existing || shouldReplace(existing, message)) {
+    dedupMap.set(key, message);
+  }
+}
+
+async function scanAllMessages(): Promise<Message[]> {
+  const projectsDirs = getProjectsDirs();
+  const dedupMap = new Map<string, Message>();
+  const unkeyedMessages: Message[] = [];
+
+  for (const projectsDir of projectsDirs) {
+    let entries: string[];
     try {
-      const stat = await fs.stat(dirPath);
-      if (!stat.isDirectory()) continue;
+      entries = await fs.readdir(projectsDir);
     } catch (err) {
-      console.error(`claude: cannot stat ${dirPath}:`, (err as Error).message);
+      console.error(`claude: readdir error (${projectsDir}):`, (err as Error).message);
       continue;
     }
 
-    // Support both flat and sessions/ subdirectory layouts
-    const sessionsDir = path.join(dirPath, 'sessions');
-    const fileDir = (await fs.pathExists(sessionsDir)) ? sessionsDir : dirPath;
+    for (const dir of entries) {
+      const dirPath = path.join(projectsDir, dir);
+      if (!isDirectory(dirPath)) continue;
 
-    const ctx: ClaudeContext = { projectName: null, totals };
+      const jsonlFiles = (
+        await collectFiles(dirPath, (entry) => entry.endsWith('.jsonl'), { skipDirs: SKIP_DIRS })
+      ).sort();
 
-    const { messages } = await readJsonlDir(fileDir, processLine, ctx as unknown as Record<string, unknown>);
-    // no spread: RangeError past ~100k args
-    for (const m of messages) allMessages.push(m);
+      let dirProjectName: string | null = null;
+      const dirPending: PendingMessage[] = [];
+
+      for (const filePath of jsonlFiles) {
+        let content: string;
+        try {
+          content = await fs.readFile(filePath, 'utf8');
+        } catch (err) {
+          console.error(`claude: read error (${filePath}):`, (err as Error).message);
+          continue;
+        }
+
+        const lines = content.split('\n');
+        let fileProjectName: string | null = null;
+
+        for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+          const line = lines[lineIdx].trim();
+          if (!line) continue;
+
+          let data: Record<string, unknown>;
+          try {
+            data = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+
+          if (!fileProjectName && typeof data.cwd === 'string' && data.cwd.trim()) {
+            fileProjectName = cwdToProjectName(data.cwd);
+            if (!dirProjectName && fileProjectName) {
+              dirProjectName = fileProjectName;
+            }
+          }
+
+          if (data.type !== 'assistant' && data.type !== 'message') continue;
+          const msg = data.message as Record<string, unknown> | undefined;
+          if (!msg || !msg.usage || typeof msg.usage !== 'object') continue;
+
+          const model = typeof msg.model === 'string' ? msg.model : null;
+          const usage = msg.usage as ClaudeUsage;
+          const msgId = typeof msg.id === 'string' && msg.id ? msg.id : null;
+          const requestId = typeof data.requestId === 'string' && data.requestId ? data.requestId : null;
+          const dedupKey = msgId && requestId ? `${msgId}:${requestId}` : msgId;
+          const cost = safeCost(data.costUSD);
+          const role = (typeof msg.role === 'string' ? msg.role : null) || 'assistant';
+          const timestamp = data.timestamp as string | number | null | undefined;
+
+          if (model !== '<synthetic>') {
+            const counts = {
+              inputTokens: safeNumber(usage.input_tokens),
+              outputTokens: safeNumber(usage.output_tokens),
+              cacheWriteTokens: getCacheWriteTokens(usage),
+              cacheReadTokens: safeNumber(usage.cache_read_input_tokens),
+            };
+
+            if (hasAnyTokens(counts)) {
+              dirPending.push({
+                key: dedupKey,
+                hasExplicitProject: fileProjectName !== null,
+                message: createMessage({
+                  timestamp,
+                  project: fileProjectName,
+                  role,
+                  inputTokens: counts.inputTokens,
+                  outputTokens: counts.outputTokens,
+                  cacheWriteTokens: counts.cacheWriteTokens,
+                  cacheReadTokens: counts.cacheReadTokens,
+                  model,
+                  cost,
+                }),
+              });
+            }
+          }
+
+          // Advisor iterations represent separate billed API calls
+          if (Array.isArray(usage.iterations)) {
+            let advisorOrdinal = 0;
+            for (const rawIter of usage.iterations) {
+              if (!rawIter || typeof rawIter !== 'object') continue;
+              const iter = rawIter as ClaudeUsage & { type?: string; model?: string };
+              if (iter.type !== 'advisor_message') continue;
+
+              const iterModel = typeof iter.model === 'string' && iter.model ? iter.model : model;
+              const ordinal = advisorOrdinal++;
+              if (iterModel === '<synthetic>') continue;
+
+              const counts = {
+                inputTokens: safeNumber(iter.input_tokens),
+                outputTokens: safeNumber(iter.output_tokens),
+                cacheWriteTokens: getCacheWriteTokens(iter),
+                cacheReadTokens: safeNumber(iter.cache_read_input_tokens),
+              };
+
+              if (!hasAnyTokens(counts)) continue;
+
+              const iterKey = dedupKey
+                ? `${dedupKey}:advisor:${ordinal}`
+                : `${filePath}:${lineIdx}:advisor:${ordinal}`;
+
+              dirPending.push({
+                key: iterKey,
+                hasExplicitProject: fileProjectName !== null,
+                message: createMessage({
+                  timestamp,
+                  project: fileProjectName,
+                  role,
+                  inputTokens: counts.inputTokens,
+                  outputTokens: counts.outputTokens,
+                  cacheWriteTokens: counts.cacheWriteTokens,
+                  cacheReadTokens: counts.cacheReadTokens,
+                  model: iterModel,
+                  cost: 0,
+                }),
+              });
+            }
+          }
+        }
+      }
+
+      // Backfill project name for subagent files lacking cwd, then deduplicate
+      for (const pending of dirPending) {
+        if (!pending.hasExplicitProject && dirProjectName) {
+          pending.message.project = dirProjectName;
+        }
+        if (pending.key) {
+          upsertKeyed(dedupMap, pending.key, pending.message);
+        } else {
+          unkeyedMessages.push(pending.message);
+        }
+      }
+    }
   }
 
-  return { messages: allMessages, totals: finalizeTotals(totals) };
+  const allMessages: Message[] = [];
+  for (const m of dedupMap.values()) allMessages.push(m);
+  for (const m of unkeyedMessages) allMessages.push(m);
+  return allMessages;
 }
 
-function processLine(data: Record<string, unknown>, ctx: Record<string, unknown>): Message | null {
-  // Claude Code puts cwd on every event
-  if (!ctx.projectName && data.cwd) {
-    ctx.projectName = cwdToProjectName(data.cwd as string);
-  }
+// ─── Source API ──────────────────────────────────────────────────
 
-  if (data.type !== 'assistant' && data.type !== 'message') return null;
-  const msg = data.message as Record<string, unknown> | undefined;
-  if (!msg || !msg.usage) return null;
-
-  const usage = msg.usage as {
-    input_tokens?: number;
-    output_tokens?: number;
-    cache_creation_input_tokens?: number;
-    cache_read_input_tokens?: number;
-  };
-
-  return createMessage({
-    timestamp: data.timestamp as string,
-    project: ctx.projectName as string | null,
-    role: (msg.role as string) || 'assistant',
-    inputTokens: usage.input_tokens,
-    outputTokens: usage.output_tokens,
-    cacheWriteTokens: usage.cache_creation_input_tokens,
-    cacheReadTokens: usage.cache_read_input_tokens,
-    model: msg.model as string | null,
-    cost: 0, // calculated by pricing layer
-  });
+export async function readSessions(): Promise<UsageResult> {
+  return buildUsageResult(await scanAllMessages());
 }
 
 export async function getProjects(): Promise<ProjectsResult> {
-  const projects: string[] = [];
-  const messageCount: Record<string, number> = {};
-
-  if (!(await fs.pathExists(PROJECTS_DIR))) {
-    return { projects, messageCount };
-  }
-
-  const projectDirs = await fs.readdir(PROJECTS_DIR);
-
-  for (const dir of projectDirs) {
-    const dirPath = path.join(PROJECTS_DIR, dir);
-    try {
-      const stat = await fs.stat(dirPath);
-      if (!stat.isDirectory()) continue;
-    } catch (err) {
-      console.error(`claude: cannot stat ${dirPath}:`, (err as Error).message);
-      continue;
-    }
-
-    const sessionsDir = path.join(dirPath, 'sessions');
-    const fileDir = (await fs.pathExists(sessionsDir)) ? sessionsDir : dirPath;
-
-    const projectName = await findProjectName(fileDir);
-    if (!projectName) continue;
-
-    const count = await countMessagesInDir(fileDir);
-    if (count > 0) {
-      if (!projects.includes(projectName)) projects.push(projectName);
-      messageCount[projectName] = (messageCount[projectName] || 0) + count;
-    }
-  }
-
-  return { projects: projects.sort(), messageCount };
+  return buildProjectsResult(await scanAllMessages());
 }
 
 const source: Source = { name, isAvailable, readSessions, getProjects };

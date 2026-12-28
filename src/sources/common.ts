@@ -3,14 +3,174 @@
  */
 import fs from 'fs-extra';
 import path from 'path';
-import { cwdToProjectName } from '../util';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type {
   Message,
   Totals,
   FinalizedTotals,
-  ProcessLineFn,
-  ProcessLineContext,
+  UsageResult,
+  ProjectsResult,
+  TokenCounts,
 } from '../types';
+
+// ─── General helpers ─────────────────────────────────────────────
+
+/** Coerce a value to a non-negative truncated integer, or 0. */
+export function safeNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.trunc(value));
+}
+
+/** Check synchronously whether a path exists and is a directory. */
+export function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Deduplicate file/directory paths resolving symlinks when possible. */
+export function dedupePaths(paths: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of paths) {
+    let key: string;
+    try {
+      key = fs.realpathSync(p);
+    } catch {
+      key = path.resolve(p);
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/** Coerce a value to a positive finite cost in USD, or 0. */
+export function safeCost(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Return true when any token counter is positive. */
+export function hasAnyTokens(tokens: TokenCounts): boolean {
+  return (
+    tokens.inputTokens > 0 ||
+    tokens.outputTokens > 0 ||
+    tokens.cacheWriteTokens > 0 ||
+    tokens.cacheReadTokens > 0
+  );
+}
+
+/** List matching regular files directly inside a directory synchronously. */
+export function listFilesSync(
+  dirPath: string,
+  predicate: (filename: string) => boolean,
+): string[] {
+  if (!isDirectory(dirPath)) return [];
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch {
+    return [];
+  }
+
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (!predicate(entry)) continue;
+    const fullPath = path.join(dirPath, entry);
+    try {
+      if (fs.statSync(fullPath).isFile()) out.push(fullPath);
+    } catch {
+      // skip unreadable entry
+    }
+  }
+  return out;
+}
+
+export interface CollectFilesOptions {
+  skipDirs?: ReadonlySet<string>;
+  onError?: (targetPath: string, err: Error) => void;
+}
+
+async function collectFilesInto(
+  dirPath: string,
+  predicate: (filename: string) => boolean,
+  options: CollectFilesOptions | undefined,
+  out: string[],
+): Promise<void> {
+  if (!(await fs.pathExists(dirPath))) return;
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dirPath);
+  } catch (err) {
+    options?.onError?.(dirPath, err as Error);
+    return;
+  }
+
+  for (const entry of entries) {
+    if (options?.skipDirs?.has(entry)) continue;
+    const fullPath = path.join(dirPath, entry);
+    try {
+      const stat = await fs.stat(fullPath);
+      if (stat.isDirectory()) {
+        await collectFilesInto(fullPath, predicate, options, out);
+      } else if (predicate(entry)) {
+        out.push(fullPath);
+      }
+    } catch (err) {
+      options?.onError?.(fullPath, err as Error);
+    }
+  }
+}
+
+/** Recursively collect matching files under a directory. */
+export async function collectFiles(
+  dirPath: string,
+  predicate: (filename: string) => boolean,
+  options?: CollectFilesOptions,
+): Promise<string[]> {
+  const out: string[] = [];
+  await collectFilesInto(dirPath, predicate, options, out);
+  return out;
+}
+
+/** Open a SQLite database read-only, retrying immutable=1 if cleanly closed WAL lacks sidecars. */
+export function openReadOnlySqlite(dbPath: string): DatabaseSync {
+  try {
+    return new DatabaseSync(dbPath, { readOnly: true });
+  } catch (err) {
+    if (!fs.existsSync(`${dbPath}-wal`)) {
+      const uri = `${pathToFileURL(path.resolve(dbPath)).href}?immutable=1`;
+      return new DatabaseSync(uri, { readOnly: true });
+    }
+    throw err;
+  }
+}
+
+/** Check whether a table exists in the given SQLite database. */
+export function sqliteTableExists(db: DatabaseSync, tableName: string): boolean {
+  const row = db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+    .get(tableName) as { ok?: number } | undefined;
+  return !!row;
+}
+
+/** Return the set of column names for a SQLite table, or an empty set if missing/invalid. */
+export function getSqliteTableColumns(db: DatabaseSync, tableName: string): Set<string> {
+  const cols = new Set<string>();
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tableName)) return cols;
+  if (!sqliteTableExists(db, tableName)) return cols;
+
+  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name?: string }>;
+  for (const row of rows) {
+    if (typeof row.name === 'string') cols.add(row.name);
+  }
+  return cols;
+}
 
 // ─── Totals helpers ──────────────────────────────────────────────
 
@@ -39,7 +199,7 @@ export function finalizeTotals(totals: Totals): FinalizedTotals {
 // ─── Message helpers ─────────────────────────────────────────────
 
 interface CreateMessageParams {
-  timestamp?: string | null;
+  timestamp?: string | number | Date | null;
   project?: string | null;
   role?: string | null;
   inputTokens?: number;
@@ -50,9 +210,23 @@ interface CreateMessageParams {
   cost?: number;
 }
 
+function normalizeTimestamp(ts: string | number | Date | null | undefined): string | null {
+  if (ts === null || ts === undefined) return null;
+  let date: Date;
+  if (typeof ts === 'number') {
+    if (!Number.isFinite(ts) || ts <= 0) return null;
+    const ms = ts < 1e12 ? ts * 1000 : ts;
+    date = new Date(ms);
+  } else {
+    date = ts instanceof Date ? ts : new Date(ts);
+  }
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
 export function createMessage(params: CreateMessageParams): Message {
   return {
-    timestamp: params.timestamp ? new Date(params.timestamp).toISOString() : null,
+    timestamp: normalizeTimestamp(params.timestamp),
     project: params.project || 'unknown',
     role: params.role || null,
     inputTokens: params.inputTokens || 0,
@@ -73,174 +247,24 @@ export function accumulateTotals(totals: Totals, msg: Message): void {
   if (msg.model) totals.models.add(msg.model);
 }
 
-// ─── JSONL readers ───────────────────────────────────────────────
+// ─── Result builders ─────────────────────────────────────────────
 
-/**
- * Read all .jsonl files in a directory (non-recursive) and process each line.
- */
-export async function readJsonlDir(
-  dirPath: string,
-  processLine: ProcessLineFn,
-  initialContext: Record<string, unknown> = {},
-): Promise<{ messages: Message[]; totals: FinalizedTotals }> {
-  const messages: Message[] = [];
+/** Wrap a list of messages in a UsageResult with accumulated totals. */
+export function buildUsageResult(messages: Message[]): UsageResult {
   const totals = createTotals();
-  const ctx: ProcessLineContext = { ...initialContext, totals };
-
-  if (!(await fs.pathExists(dirPath))) {
-    return { messages, totals: finalizeTotals(totals) };
-  }
-
-  try {
-    const files = await fs.readdir(dirPath);
-    const jsonlFiles = files.filter((f) => f.endsWith('.jsonl'));
-    await Promise.all(
-      jsonlFiles.map((file) =>
-        processJsonlFile(path.join(dirPath, file), processLine, ctx, messages),
-      ),
-    );
-  } catch (err) {
-    console.error(`readJsonlDir error (${dirPath}):`, (err as Error).message);
-  }
-
+  for (const m of messages) accumulateTotals(totals, m);
   return { messages, totals: finalizeTotals(totals) };
 }
 
-/**
- * Read all .jsonl files recursively in a directory tree.
- * Collects file paths first, then reads in parallel.
- */
-export async function readJsonlTree(
-  dirPath: string,
-  processLine: ProcessLineFn,
-  initialContext: Record<string, unknown> = {},
-): Promise<{ messages: Message[]; totals: FinalizedTotals }> {
-  const messages: Message[] = [];
-  const totals = createTotals();
-  const ctx: ProcessLineContext = { ...initialContext, totals };
+/** Aggregate per-project message counts from a list of messages. */
+export function buildProjectsResult(messages: Message[]): ProjectsResult {
+  const projects: string[] = [];
+  const messageCount: Record<string, number> = {};
 
-  if (!(await fs.pathExists(dirPath))) {
-    return { messages, totals: finalizeTotals(totals) };
+  for (const m of messages) {
+    if (!projects.includes(m.project)) projects.push(m.project);
+    messageCount[m.project] = (messageCount[m.project] || 0) + 1;
   }
 
-  const jsonlPaths: string[] = [];
-
-  async function collect(dir: string): Promise<void> {
-    try {
-      const entries = await fs.readdir(dir);
-      for (const entry of entries) {
-        const fullPath = path.join(dir, entry);
-        try {
-          const stat = await fs.stat(fullPath);
-          if (stat.isDirectory()) {
-            await collect(fullPath);
-          } else if (entry.endsWith('.jsonl')) {
-            jsonlPaths.push(fullPath);
-          }
-        } catch (err) {
-          console.error(`readJsonlTree: stat error (${fullPath}):`, (err as Error).message);
-        }
-      }
-    } catch (err) {
-      console.error(`readJsonlTree: readdir error (${dir}):`, (err as Error).message);
-    }
-  }
-
-  await collect(dirPath);
-
-  await Promise.all(
-    jsonlPaths.map((fp) => processJsonlFile(fp, processLine, ctx, messages)),
-  );
-
-  return { messages, totals: finalizeTotals(totals) };
-}
-
-/** Internal: read and process one JSONL file */
-async function processJsonlFile(
-  filePath: string,
-  processLine: ProcessLineFn,
-  ctx: ProcessLineContext,
-  messages: Message[],
-): Promise<void> {
-  try {
-    const content = await fs.readFile(filePath, 'utf8');
-    const lines = content.trim().split('\n').filter((l) => l.trim());
-    ctx.filePath = filePath;
-    for (const line of lines) {
-      const data = JSON.parse(line) as Record<string, unknown>;
-      const result = await processLine(data, ctx);
-      if (result) {
-        messages.push(result);
-        accumulateTotals(ctx.totals, result);
-      }
-    }
-  } catch (err) {
-    console.error(`File read error (${filePath}):`, (err as Error).message);
-  }
-}
-
-// ─── Scanning helpers ────────────────────────────────────────────
-
-/** Find project name by scanning first lines of JSONL files for cwd */
-export async function findProjectName(fileDir: string): Promise<string | null> {
-  if (!(await fs.pathExists(fileDir))) return null;
-  try {
-    const files = await fs.readdir(fileDir);
-    for (const file of files) {
-      if (!file.endsWith('.jsonl')) continue;
-      const filePath = path.join(fileDir, file);
-      const content = await fs.readFile(filePath, 'utf8');
-      const firstLine = content.trim().split('\n')[0];
-      if (!firstLine) continue;
-      const data = JSON.parse(firstLine) as { cwd?: string };
-      if (data.cwd) return cwdToProjectName(data.cwd);
-    }
-  } catch (err) {
-    console.error(`findProjectName error (${fileDir}):`, (err as Error).message);
-  }
-  return null;
-}
-
-/** Check if a line contains a message with usage data */
-export function hasUsage(data: Record<string, unknown>): boolean {
-  if (!data.message || typeof data.message !== 'object') return false;
-  const msg = data.message as Record<string, unknown>;
-  return !!(msg.usage);
-}
-
-/**
- * Count messages with usage data in a directory of JSONL files.
- * Lightweight — only parses JSON, doesn't construct Message objects.
- */
-export async function countMessagesInDir(dirPath: string): Promise<number> {
-  if (!(await fs.pathExists(dirPath))) return 0;
-
-  try {
-    const files = await fs.readdir(dirPath);
-    const jsonlFiles = files.filter((f) => f.endsWith('.jsonl'));
-
-    const counts = await Promise.all(
-      jsonlFiles.map(async (file) => {
-        const filePath = path.join(dirPath, file);
-        try {
-          const content = await fs.readFile(filePath, 'utf8');
-          const lines = content.trim().split('\n').filter((l) => l.trim());
-          let c = 0;
-          for (const line of lines) {
-            const data = JSON.parse(line) as Record<string, unknown>;
-            if (hasUsage(data)) c++;
-          }
-          return c;
-        } catch (err) {
-          console.error(`countMessagesInDir: read error ${filePath}:`, (err as Error).message);
-          return 0;
-        }
-      }),
-    );
-
-    return counts.reduce((sum, c) => sum + c, 0);
-  } catch (err) {
-    console.error(`countMessagesInDir error (${dirPath}):`, (err as Error).message);
-    return 0;
-  }
+  return { projects: projects.sort(), messageCount };
 }

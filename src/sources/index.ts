@@ -1,8 +1,9 @@
 /**
  * Auto-discovery for data sources.
  *
- * To add a new source, create a file in this directory (e.g., `src/sources/mytool.ts`)
- * that exports an object matching the Source interface:
+ * To add a new source, create either a single file (`src/sources/mytool.ts`)
+ * or a directory entry (`src/sources/mytool/index.ts`) that exports an object
+ * matching the Source interface:
  *
  *   {
  *     name: 'mytool',
@@ -19,36 +20,68 @@ import type { Source, SourceInfo } from '../types';
 
 let _sources: SourceInfo[] | null = null;
 
-/** Discover all source files in this directory. Cached after first call. */
+interface SourceCandidate {
+  filePath: string;
+  fallbackName: string;
+  label: string;
+}
+
+/** Discover all source files and source directories in this directory. Cached after first call. */
 export function discoverSources(): SourceInfo[] {
   if (_sources) return _sources;
 
   const sourcesDir = __dirname;
-  let files: string[];
+  let entries: fs.Dirent[];
   try {
-    files = fs.readdirSync(sourcesDir);
+    entries = fs
+      .readdirSync(sourcesDir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
   } catch (err) {
     console.error(`discoverSources: readdir error:`, (err as Error).message);
     _sources = [];
     return _sources;
   }
 
+  const candidates: SourceCandidate[] = [];
+  for (const entry of entries) {
+    if (entry.isFile()) {
+      if (!entry.name.endsWith('.js')) continue; // compiled JS
+      if (entry.name === 'index.js' || entry.name === 'common.js') continue;
+      candidates.push({
+        filePath: path.join(sourcesDir, entry.name),
+        fallbackName: path.basename(entry.name, '.js'),
+        label: entry.name,
+      });
+    } else if (entry.isDirectory()) {
+      const indexPath = path.join(sourcesDir, entry.name, 'index.js');
+      if (fs.existsSync(indexPath)) {
+        candidates.push({
+          filePath: indexPath,
+          fallbackName: entry.name,
+          label: `${entry.name}/index.js`,
+        });
+      }
+    }
+  }
+
   _sources = [];
+  const seenNames = new Set<string>();
 
-  for (const file of files) {
-    if (!file.endsWith('.js')) continue; // compiled JS
-    if (file === 'index.js' || file === 'common.js') continue;
-
+  for (const candidate of candidates) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const mod = require(path.join(sourcesDir, file)) as Record<string, unknown>;
+      const mod = require(candidate.filePath) as Record<string, unknown>;
 
       if (
         typeof mod.isAvailable === 'function' &&
         typeof mod.readSessions === 'function' &&
         typeof mod.getProjects === 'function'
       ) {
-        const name = (typeof mod.name === 'string' ? mod.name : path.basename(file, '.js')) as string;
+        const name = (typeof mod.name === 'string' ? mod.name : candidate.fallbackName) as string;
+        const normalizedName = name.toLowerCase();
+        if (seenNames.has(normalizedName)) continue;
+        seenNames.add(normalizedName);
+
         let available = false;
         try {
           available = (mod.isAvailable as () => boolean)();
@@ -59,7 +92,7 @@ export function discoverSources(): SourceInfo[] {
         _sources.push({ name, source: mod as unknown as Source, available });
       }
     } catch (err) {
-      console.error(`Failed to load source ${file}:`, (err as Error).message);
+      console.error(`Failed to load source ${candidate.label}:`, (err as Error).message);
     }
   }
 

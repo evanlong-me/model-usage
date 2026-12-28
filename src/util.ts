@@ -2,11 +2,26 @@ import https from 'https';
 import path from 'path';
 import os from 'os';
 
+/** Get home directory respecting env overrides at call time. */
+export function getHomeDir(): string {
+  return process.env.HOME || process.env.USERPROFILE || os.homedir();
+}
+
+/** Expand a leading ~ to the current home directory. */
+export function expandHomePath(p: string): string {
+  const trimmed = p.trim();
+  if (trimmed === '~') return getHomeDir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(getHomeDir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
 /** Extract project name from a working directory path */
 export function cwdToProjectName(cwd: string | null | undefined): string | null {
   if (!cwd) return null;
   const normalized = path.resolve(cwd);
-  if (normalized === path.resolve(os.homedir())) return '~';
+  if (normalized === path.resolve(getHomeDir())) return '~';
   return path.basename(normalized);
 }
 

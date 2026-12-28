@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { getAvailableSources, getSourcesByNames } from './sources';
 import { fetchModelPricing, getModelPricing, calculateCost } from './pricing';
-import { createTotals, accumulateTotals, finalizeTotals } from './sources/common';
+import { createTotals, finalizeTotals } from './sources/common';
 import type { Message, UsageResult, ProjectsResult, Source } from './types';
 
 // ─── Help text ───────────────────────────────────────────────────
@@ -14,10 +14,10 @@ const NO_DATA_MESSAGE = [
   '',
   `${chalk.green('  • pi')}            ${chalk.gray('(~/.pi/agent/sessions/)')}`,
   `${chalk.green('  • Claude Code')}   ${chalk.gray('(~/.claude/projects/)')}`,
-  `${chalk.green('  • Codex CLI')}     ${chalk.gray('(~/.codex/sessions/ + history.jsonl)')}`,
-  `${chalk.green('  • Gemini CLI')}    ${chalk.gray('(~/.gemini/tmp/)')}`,
+  `${chalk.green('  • Codex CLI')}     ${chalk.gray('(~/.codex/sessions/ + archived_sessions/)')}`,
+  `${chalk.green('  • Antigravity')}   ${chalk.gray('(~/.gemini/antigravity-cli/conversations/)')}`,
   `${chalk.green('  • OpenCode')}      ${chalk.gray('(~/.local/share/opencode/opencode.db)')}`,
-  `${chalk.green('  • Grok CLI')}      ${chalk.gray('(~/.grok/grok.db)')}`,
+  `${chalk.green('  • Grok CLI')}      ${chalk.gray('(~/.grok/sessions/ + grok.db)')}`,
   '',
   `${chalk.yellow('💡 Need help?')}`,
   `   • Docs: ${chalk.blue('https://github.com/evanlong-me/model-usage')}`,

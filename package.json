@@ -1,7 +1,7 @@
 {
   "name": "model-usage",
   "version": "3.1.2",
-  "description": "Zero-config CLI for analyzing AI model usage & costs across all local TUI tools — pi, Claude Code, Codex, Gemini CLI, OpenCode, and more",
+  "description": "Zero-config CLI for analyzing AI model usage & costs across all local TUI tools — pi, Claude Code, Codex, Antigravity CLI, OpenCode, Grok CLI, and more",
   "bin": {
     "model-usage": "dist/cli.js",
     "mu": "dist/cli.js"
@@ -10,8 +10,11 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
+    "clean": "node -e \"const fs = require('fs'); fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('dist-test', { recursive: true, force: true });\"",
+    "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
+    "typecheck": "npm run build && tsc --noEmit --noUnusedLocals --noUnusedParameters && tsc -p tsconfig.test.json --noEmit --noUnusedLocals --noUnusedParameters",
     "start": "node dist/cli.js",
+    "test": "npm run build && node -e \"require('fs').rmSync('dist-test', { recursive: true, force: true })\" && tsc -p tsconfig.test.json && node --test \"dist-test/**/*.test.js\"",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -29,8 +32,10 @@
     "tui",
     "claude-code",
     "codex",
-    "gemini-cli",
+    "antigravity",
+    "antigravity-cli",
     "opencode",
+    "grok-cli",
     "pi"
   ],
   "author": "Evan Long <mail@evanlong.me>",

@@ -142,16 +142,3 @@ export interface CliOptions {
   sources?: string;
   autoDetectedProject?: boolean;
 }
-
-// ─── Source processing context ───────────────────────────────────
-
-export interface ProcessLineContext {
-  projectName?: string | null;
-  totals: Totals;
-  [key: string]: unknown;
-}
-
-export type ProcessLineFn = (
-  data: Record<string, unknown>,
-  ctx: ProcessLineContext
-) => Message | null | undefined;
