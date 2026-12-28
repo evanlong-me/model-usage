@@ -20,9 +20,9 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22.17.0'
+          node-version: '26'
 
       - name: Get version from tag
         id: version
@@ -39,7 +39,7 @@ jobs:
           echo "✅ Version verified: $PKG_VERSION"
 
       - name: Upgrade npm (needed for OIDC provenance)
-        run: npm install -g npm@11
+        run: npm install -g npm@latest
 
       - name: Install dependencies
         run: npm ci
@@ -48,9 +48,9 @@ jobs:
         run: npm publish --provenance --access public
 
       - name: Setup Node.js for GitHub Packages
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22.17.0'
+          node-version: '26'
           registry-url: 'https://npm.pkg.github.com'
 
       - name: Configure package for GitHub Packages
