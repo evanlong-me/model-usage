@@ -15,12 +15,14 @@ Delete this comment and fill in the sections below.
 
 <!-- How you tested it. At minimum: -->
 
-- [ ] `npm run build` and `npm test` pass
+- [ ] `npm run typecheck` and `npm test` pass
 - [ ] Verified the change by running `node dist/cli.js` with the affected flags
 - [ ] Docs updated if behavior changed (README.md, AGENTS.md, and the help text in `src/cli.ts` stay in sync)
 
 <!--
-Adding a new data source? You only need one new file in src/sources/ — auto-discovery
-picks it up. See "Adding a New Source" in AGENTS.md, and remember to update the
-supported-tools lists in README.md, AGENTS.md, and src/usage.ts.
+Adding a new data source? Create either a single file (`src/sources/<tool>.ts`) or a directory
+entry (`src/sources/<tool>/index.ts` with submodules) — auto-discovery picks it up. See "Adding
+a New Source" in AGENTS.md, and keep supported-tools lists in README.md, AGENTS.md,
+CONTRIBUTING.md, src/usage.ts, .github/ISSUE_TEMPLATE/bug_report.yml, and GitHub repo metadata
+in sync.
 -->

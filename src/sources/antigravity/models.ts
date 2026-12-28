@@ -45,9 +45,24 @@ const PLACEHOLDER_MODEL_MAP: Record<string, string> = {
   'gemini-3.1-pro-low': 'gemini-3.1-pro',
   'gemini-3-pro-high': 'gemini-3-pro',
   'gemini-3-pro-low': 'gemini-3-pro',
+  'gemini-neon': 'gemini-4-neon',
+  'gemini-carbon': 'gemini-4-carbon',
+  'gemini-hydrogen': 'gemini-4-hydrogen',
+  'gemini-argon': 'gemini-4-argon',
+  'gemini-4-helium': 'gemini-helium',
 };
 
 const DISPLAY_BASE_MAP: Record<string, string> = {
+  'gemini neon': 'gemini-4-neon',
+  'gemini 4 neon': 'gemini-4-neon',
+  'gemini carbon': 'gemini-4-carbon',
+  'gemini 4 carbon': 'gemini-4-carbon',
+  'gemini helium': 'gemini-helium',
+  'gemini 4 helium': 'gemini-helium',
+  'gemini hydrogen': 'gemini-4-hydrogen',
+  'gemini 4 hydrogen': 'gemini-4-hydrogen',
+  'gemini argon': 'gemini-4-argon',
+  'gemini 4 argon': 'gemini-4-argon',
   'gemini 3.8 flash': 'gemini-3.8-flash',
   'gemini 3.8 flash thinking': 'gemini-3.8-flash',
   'gemini 3.7 flash': 'gemini-3.7-flash',
@@ -77,6 +92,9 @@ const DISPLAY_BASE_MAP: Record<string, string> = {
   'claude opus 4.6': 'claude-opus-4-6',
   'claude opus 5.5': 'claude-opus-5-5',
   'claude sonnet 5.5': 'claude-sonnet-5-5',
+  'claude opus 5.6': 'claude-opus-5-6',
+  'claude sonnet 5.6': 'claude-sonnet-5-6',
+  'claude haiku 5.5': 'claude-haiku-5-5',
 };
 
 const FLASH_EFFORT_FAMILIES = new Set([

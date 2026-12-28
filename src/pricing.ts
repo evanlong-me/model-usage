@@ -73,7 +73,7 @@ const PROVIDER_PREFIXES = [
   'claude-',
 ];
 
-const SUFFIX_RE = /-(?:thinking|extra-low|xhigh|high|medium|low)$/;
+const SUFFIX_RE = /-(?:thinking|extra-low|xhigh|high|medium|low|minimal|max)$/;
 
 function buildModelCandidates(rawModel: string): string[] {
   const candidates: string[] = [];
@@ -120,6 +120,11 @@ function buildModelCandidates(rawModel: string): string[] {
     if (lower.endsWith('-build')) {
       enqueueBase(lower.slice(0, -'-build'.length));
     }
+    if (lower === 'gemini-neon') enqueueBase('gemini-4-neon');
+    if (lower === 'gemini-carbon') enqueueBase('gemini-4-carbon');
+    if (lower === 'gemini-hydrogen') enqueueBase('gemini-4-hydrogen');
+    if (lower === 'gemini-argon') enqueueBase('gemini-4-argon');
+    if (lower === 'gemini-4-helium') enqueueBase('gemini-helium');
     if (
       lower === 'gemini-4-hydrogen-tiered-high' ||
       lower === 'gemini-4-hydrogen-tiered-xhigh'

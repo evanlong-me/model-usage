@@ -57,10 +57,10 @@ mu -t 7d               # Last 7 days (rolling, relative to "now"); also 30min, 2
 mu -t today            # Calendar keywords: today, yesterday, thisweek, lastweek,
                        # thismonth, lastmonth, thisyear, lastyear (week starts Monday;
                        # hyphenated aliases like this-week work too)
-mu -t 7-8              # Month range this year; july-august or 2025-7-2026-8 also work
-mu -t 2026-07-25       # A single date — that whole calendar day
+mu -t 10-12            # Month range this year; oct-dec or 2026-1-2026-12 also work
+mu -t 2026-12-28       # A single date — that whole calendar day
 mu -p <project>        # Filter by project (partial match: "model", "obix")
-mu -m <model>          # Filter by model (partial match: "sonnet", "gpt-5")
+mu -m <model>          # Filter by model (partial match: "sonnet", "gpt-6", "gemini-4")
 
 # Sorting
 mu -k cost -o desc     # Sort by cost descending
@@ -183,7 +183,7 @@ Model pricing is fetched dynamically from LiteLLM's pricing data. Sources with p
 ## Project Memory
 
 - The codebase is fully migrated to TypeScript 7 with `erasableSyntaxOnly` enabled (no enums, namespaces, or parameter properties). SQLite connections (antigravity/opencode/grok) are managed with the TS `using` keyword.
-- When adding a new source adapter, keep the feature descriptions and supported-tools lists in README.md, AGENTS.md, `src/usage.ts`, CONTRIBUTING.md, and `.github/ISSUE_TEMPLATE/bug_report.yml` in sync.
+- When adding a new source adapter, keep the feature descriptions and supported-tools lists in README.md, AGENTS.md, `src/usage.ts`, CONTRIBUTING.md, `.github/ISSUE_TEMPLATE/bug_report.yml`, and GitHub repository metadata (description & topics via `gh repo edit`) in sync.
 - package.json deliberately has no `main` field (CLI-only tool), and `files` is limited to `["dist"]` so devDependencies don't get packed into the npm tarball.
 - Do not add `@types/chalk` — chalk 4 ships its own types.
 - CI pins npm to 11 because npm 12 is engine-incompatible with Node 22.17.0; don't "fix" this by upgrading npm.

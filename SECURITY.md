@@ -9,7 +9,7 @@
 
 ## What this project does
 
-`model-usage` is a **local-only** CLI. It reads usage/session data from paths on the developer's machine (for example Codex, Claude Code, pi session directories). It does not send usage data to a remote server and does not require API keys for core analysis.
+`model-usage` is a **local-only** CLI. It reads usage/session data from paths on the developer's machine (for example pi, Claude Code, Codex CLI, Antigravity CLI, OpenCode, and Grok CLI session directories). It does not send usage data to a remote server and does not require API keys for core analysis.
 
 ## Reporting a vulnerability
 

@@ -8,7 +8,7 @@ Thanks for helping improve a zero-config CLI used across the local AI coding too
 git clone https://github.com/evanlong-me/model-usage.git
 cd model-usage
 npm install
-npm run build
+npm run typecheck
 npm test
 node dist/cli.js --help
 ```
@@ -24,7 +24,7 @@ Requires Node.js >= 22.
 
 ## Pull request checklist
 
-- [ ] `npm run build` and `npm test` pass
+- [ ] `npm run typecheck` and `npm test` pass
 - [ ] Change verified with `node dist/cli.js` and the affected flags
 - [ ] Docs updated if behavior changed (README.md, AGENTS.md, help text in `src/cli.ts`)
 - [ ] No secrets, session files, or personal paths committed
